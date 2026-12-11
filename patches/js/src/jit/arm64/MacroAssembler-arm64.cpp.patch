@@ -23,14 +23,7 @@ index 6cd6b87cbfc9..4777978a1e8d 100644
  #include "wasm/WasmStubs.h"
  
  #include "jit/MacroAssembler-inl.h"
-@@ -29,6 +31,6 @@
- namespace js {
- namespace jit {
- 
- enum class Width { _32 = 32, _64 = 64 };
- 
- static inline ARMRegister X(Register r) { return ARMRegister(r, 64); }
-@@ -1813,19 +1815,22 @@ void MacroAssembler::patchFarJump(CodeOffset farJump, uint32_t targetOffset) {
+@@ -1813,18 +1815,22 @@ void MacroAssembler::patchFarJump(CodeOffset farJump, uint32_t targetOffset) {
  }
  
  void MacroAssembler::patchFarJump(uint8_t* farJump, uint8_t* target) {
@@ -52,12 +45,12 @@ index 6cd6b87cbfc9..4777978a1e8d 100644
  
    inst1->SetInstructionBits((uint32_t)distance);
    inst2->SetInstructionBits((uint32_t)(distance >> 32));
-
++
 +  FlushICache(executableInst1, 2 * vixl::kInstructionSize);
  }
  
  CodeOffset MacroAssembler::nopPatchableToCall() {
-@@ -1836,16 +1841,22 @@ CodeOffset MacroAssembler::nopPatchableToCall() {
+@@ -1836,16 +1842,22 @@ CodeOffset MacroAssembler::nopPatchableToCall() {
  
  void MacroAssembler::patchNopToCall(uint8_t* call, uint8_t* target) {
    uint8_t* inst = call - 4;
@@ -86,7 +79,7 @@ index 6cd6b87cbfc9..4777978a1e8d 100644
  }
  
  CodeOffset MacroAssembler::move32WithPatch(Register dest) {
-@@ -3412,12 +3423,14 @@ void MacroAssembler::patchNearAddressMove(CodeLocationLabel loc,
+@@ -3412,11 +3424,14 @@ void MacroAssembler::patchNearAddressMove(CodeLocationLabel loc,
    ptrdiff_t off = target - loc;
    MOZ_RELEASE_ASSERT(vixl::IsInt21(off));
  
@@ -99,7 +92,7 @@ index 6cd6b87cbfc9..4777978a1e8d 100644
 -  vixl::Register rd = vixl::XRegister(cur->Rd());
 +  vixl::Register rd = vixl::XRegister(executable->Rd());
    adr(cur, rd, off);
-
++
 +  FlushICache(executable, vixl::kInstructionSize);
  }
  
