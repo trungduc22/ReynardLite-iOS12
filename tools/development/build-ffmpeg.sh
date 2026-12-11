@@ -64,8 +64,8 @@ cd "$SRC_DIR"
 	--enable-asm \
 	--enable-avcodec \
 	--enable-avutil \
-	--enable-decoder=h264,hevc,aac,aac_latm,mp3,mp3float,ac3,eac3,alac,flac,opus,vorbis,vp8,vp9,mpeg4,h263,mpeg2video,mjpeg,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8,pcm_alaw,pcm_mulaw \
-	--enable-parser=h264,hevc,aac,aac_latm,mpegaudio,ac3,flac,opus,vorbis,vp8,vp9,mpeg4video
+	--enable-decoder=aac,aac_latm,mp3,mp3float,ac3,eac3,alac,flac,opus,vorbis,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8,pcm_alaw,pcm_mulaw \
+	--enable-parser=aac,aac_latm,mpegaudio,ac3,flac,opus,vorbis
 
 make -j"$(sysctl -n hw.ncpu)" libavutil/libavutil.a libavcodec/libavcodec.a
 

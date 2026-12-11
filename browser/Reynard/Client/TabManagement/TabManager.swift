@@ -559,7 +559,7 @@ final class TabManager: NSObject {
         } else {
             persistState()
             if Self.isLowMemoryDevice {
-                suspendInactiveTabs(keepingAtMost: 1)
+                suspendInactiveTabs(keepingAtMost: 0)
             }
         }
         
@@ -664,7 +664,7 @@ final class TabManager: NSObject {
         if target != .background {
             selectWithAnimation(newTab)
         } else if Self.isLowMemoryDevice {
-            suspendInactiveTabs(keepingAtMost: 1)
+            suspendInactiveTabs(keepingAtMost: 0)
         }
         
         return newSession
@@ -807,7 +807,7 @@ final class TabManager: NSObject {
         delegate?.tabManager(self, didSelect: tab, previous: previousTabInMode)
         persistState()
         if Self.isLowMemoryDevice {
-            suspendInactiveTabs(keepingAtMost: 1)
+            suspendInactiveTabs(keepingAtMost: 0)
         }
     }
     

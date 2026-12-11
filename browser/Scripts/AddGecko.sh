@@ -32,8 +32,57 @@ for file in "${FRAMEWORKS_DIR}/XUL" "${FRAMEWORKS_DIR}/"*.dylib; do
 	fi
 done
 
-# copy the rest of the files, excluding the ones we already copied and the test/dev files
-rsync -pvtrlL --delete --exclude "XUL" --exclude "*.dylib" --exclude "Test*" --exclude "test_*" --exclude "*_unittest" --exclude ".purgecaches" --exclude ".lldbinit" --exclude ".mkdir.done" --exclude "xpcshell" --exclude "certutil" --exclude "pk12util" --exclude "pingsender" --exclude "plugin-container" "${GECKO_DIST_BIN}/" "${GECKOVIEW_FW_FRAMEWORKS}"
+# copy the rest of the files, excluding the ones we already copied and the test/dev/dead desktop files
+rsync -pvtrlL --delete \
+	--exclude "XUL" \
+	--exclude "*.dylib" \
+	--exclude "Test*" \
+	--exclude "test_*" \
+	--exclude "*_unittest" \
+	--exclude ".purgecaches" \
+	--exclude ".lldbinit" \
+	--exclude ".mkdir.done" \
+	--exclude "xpcshell" \
+	--exclude "certutil" \
+	--exclude "pk12util" \
+	--exclude "pingsender" \
+	--exclude "plugin-container" \
+	--exclude "chrome/pdfjs" \
+	--exclude "chrome/pdfjs.manifest" \
+	--exclude "chrome/devtools" \
+	--exclude "chrome/devtools.manifest" \
+	--exclude "chrome/devtools-startup" \
+	--exclude "chrome/devtools-startup.manifest" \
+	--exclude "chrome/remote" \
+	--exclude "chrome/remote.manifest" \
+	--exclude "hyphenation" \
+	--exclude "modules/translations" \
+	--exclude "actors/TranslationsParent.sys.mjs" \
+	--exclude "dictionaries" \
+	--exclude "components/Push.manifest" \
+	--exclude "components/TelemetryStartup.manifest" \
+	--exclude "components/ProfileComponents.manifest" \
+	"${GECKO_DIST_BIN}/" "${GECKOVIEW_FW_FRAMEWORKS}"
+
+if [ -f "${GECKOVIEW_FW_FRAMEWORKS}/chrome.manifest" ]; then
+	python3 - "${GECKOVIEW_FW_FRAMEWORKS}/chrome.manifest" <<'PY'
+import sys
+p = sys.argv[1]
+dead = {
+    "chrome/pdfjs.manifest",
+    "chrome/devtools.manifest",
+    "chrome/devtools-startup.manifest",
+    "chrome/remote.manifest",
+    "components/Push.manifest",
+    "components/TelemetryStartup.manifest",
+    "components/ProfileComponents.manifest",
+}
+with open(p, "r", encoding="utf-8") as f:
+    lines = [l for l in f if not (len(l.strip().split()) >= 2 and l.strip().split()[0] == "manifest" and l.strip().split()[1] in dead)]
+with open(p, "w", encoding="utf-8", newline="\n") as f:
+    f.writelines(lines)
+PY
+fi
 
 # iOS 12: in-process GPU/WebRender, consolidated processes for 1 GB RAM, and PowerVR Series6 / A7 tuning
 MOBILE_JS_PATH="${GECKOVIEW_FW_FRAMEWORKS}/defaults/pref/mobile.js"
@@ -72,24 +121,32 @@ pref("gfx.webrender.low-quality-pinch-zoom", true);
 // every 500 ms or continuously via AboutToCheckerboard while zooming out.
 pref("apz.scale_repaint_delay_ms", -1);
 pref("apz.zoom_animation_duration_ms", 250);
-// Enable in-process native OpenGL ES 3.0 WebGL and Accelerated 2D Canvas (avoid ANGLE Metal which requires iOS 13+ / A9+ APIs)
-pref("webgl.allow-in-parent", true);
+// Enable in-process native OpenGL ES 3.0 & Accelerated 2D Canvas; keep heavy WebGL/WebGPU disabled by default on 1 GB iOS 12
+pref("webgl.disabled", true);
+pref("webgl.allow-in-parent", false);
+pref("webgl.enable-webgl2", false);
 pref("webgl.disable-angle", true);
 pref("gfx.canvas.accelerated.allow-in-parent", true);
 pref("gfx.canvas.accelerated", true);
-pref("gfx.canvas.accelerated.cache-size", 16);
-pref("gfx.canvas.accelerated.cache-items", 512);
-pref("gfx.canvas.accelerated.reserve-empty-cache", 8);
+pref("gfx.canvas.accelerated.cache-size", 8);
+pref("gfx.canvas.accelerated.cache-items", 256);
+pref("gfx.canvas.accelerated.reserve-empty-cache", 4);
 pref("dom.webgpu.enabled", false);
 pref("dom.webgpu.service-workers.enabled", false);
+pref("dom.serviceWorkers.enabled", false);
+pref("dom.push.enabled", false);
+pref("dom.webnotifications.enabled", false);
+pref("pdfjs.disabled", true);
+pref("accessibility.force_disabled", 1);
 
 // Small memory cache + tighter image, media, thread-pool, and SpiderMonkey GC caps for dual-core 1 GB devices
 pref("layout.css.stylo-threads", 2);
-pref("dom.workers.maxPerDomain", 8);
+pref("dom.workers.maxPerDomain", 6);
 pref("dom.ipc.processPrelaunch.enabled", false);
-pref("browser.sessionhistory.max_total_viewers", 1);
+pref("browser.sessionhistory.max_total_viewers", 0);
+pref("browser.tabs.unloadOnLowMemory", true);
 pref("browser.cache.memory.enable", true);
-pref("browser.cache.memory.capacity", 12288);
+pref("browser.cache.memory.capacity", 24576);
 pref("browser.cache.memory.max_entry_size", 4096);
 pref("browser.cache.disk.smart_size.enabled", false);
 pref("browser.cache.disk.capacity", 32768);
@@ -99,34 +156,40 @@ pref("image.mem.surfacecache.max_size_kb", 16384);
 pref("image.mem.surfacecache.min_expiration_ms", 15000);
 pref("image.mem.surfacecache.discard_factor", 2);
 pref("image.downscale-during-decode.enabled", true);
-pref("media.memory_cache_max_size", 16384);
+pref("media.memory_cache_max_size", 12288);
 pref("media.cache_size", 16384);
-// Enable VP9 in MediaSource Extensions (defaults to false on mobile) and H.265 in WebCodecs
-pref("media.mediasource.vp9.enabled", true);
+// Force HW VideoToolbox H.264 decode (disable heavy CPU VP9/AV1)
+pref("media.mediasource.vp9.enabled", false);
+pref("media.av1.enabled", false);
 pref("dom.media.webcodecs.h265.enabled", true);
-// Enable bundled FFmpeg (libavcodec) software fallback for codecs/profiles unsupported by Apple A7 VideoToolbox/AudioToolbox
+// Enable bundled FFmpeg (libavcodec) audio fallback for codecs unsupported by Apple A7 AudioToolbox
 pref("media.ffmpeg.enabled", true);
 pref("media.hardware-video-decoding.enabled", true);
-// Balanced SpiderMonkey GC thresholds (stop continuous GC thrashing on modern JS while staying safe under 320 MB helper Jetsam)
+// Balanced SpiderMonkey GC thresholds (smooth typing without continuous GC thrashing)
 pref("javascript.options.mem.high_water_mark", 64);
 pref("javascript.options.mem.nursery.max_kb", 8192);
-pref("javascript.options.mem.gc_allocation_threshold_mb", 16);
-pref("javascript.options.mem.gc_high_frequency_small_heap_growth", 180);
-pref("javascript.options.mem.gc_high_frequency_large_heap_growth", 140);
-pref("javascript.options.mem.gc_low_frequency_heap_growth", 150);
+pref("javascript.options.mem.gc_allocation_threshold_mb", 24);
+pref("javascript.options.mem.gc_high_frequency_small_heap_growth", 200);
+pref("javascript.options.mem.gc_high_frequency_large_heap_growth", 150);
 pref("javascript.options.mem.gc_balanced_heap_growth", 150);
-pref("javascript.options.mem.gc_incremental_slice_ms", 5);
+pref("javascript.options.mem.gc_incremental_slice_ms", 4);
 pref("javascript.options.mem.gc_compacting", true);
 pref("javascript.options.mem.gc_max_helper_threads", 1);
 pref("javascript.options.mem.gc_parallel_marking", false);
 
-// Faster initial paint, WebRender PowerVR G6430 partial present, network & background throttling
+// 60 Hz typing responsiveness (Gemini Angular / ChatGPT), PowerVR G6430 partial present, network & background throttling
 pref("nglayout.initialpaint.delay", 0);
 pref("nglayout.initialpaint.delay_in_oopif", 0);
-pref("content.notify.interval", 100000);
+pref("content.notify.interval", 16666);
 pref("content.notify.ontimer", true);
+pref("ui.caretBlinkTime", 0);
+pref("ui.prefersReducedMotion", 1);
+pref("layout.spellcheckDefault", 0);
+pref("dom.enable_performance_observer", false);
+pref("dom.enable_user_timing", false);
+pref("dom.enable_resource_timing", false);
 pref("gfx.webrender.allow-partial-present-buffer-age", true);
-pref("gfx.webrender.max-partial-present-rects", 1);
+pref("gfx.webrender.max-partial-present-rects", 2);
 pref("gfx.webrender.batches.lookback", 10);
 pref("gfx.webrender.quality.force-subpixel-aa-where-possible", false);
 pref("dom.min_background_timeout_value", 5000);

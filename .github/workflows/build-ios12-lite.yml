@@ -1,0 +1,371 @@
+name: Build & Release Reynard Lite (iOS 12)
+
+on:
+  push:
+    branches:
+      - main
+      - feat/**
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional package version override (default: from Reynard.xcconfig)'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  validate-patches:
+    name: Validate Shell & Gecko Patches (FF161)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Install zsh
+        run: sudo apt-get update && sudo apt-get install -y zsh
+
+      - name: Check build & packaging shell script syntax
+        run: |
+          set -euo pipefail
+          sh -n tools/development/build-gecko.sh
+          sh -n tools/development/build-ffmpeg.sh
+          sh -n browser/Scripts/AddGecko.sh
+          sh -n tools/release/create-deb.sh
+          sh -n tools/release/build-app.sh
+          zsh -n tools/development/update-gecko.sh
+          zsh -n tools/development/apply-patches.sh
+
+      - name: Checkout Firefox 161 source & verify all Gecko patches apply cleanly
+        env:
+          CI: "true"
+        run: |
+          set -euo pipefail
+          ./tools/development/update-gecko.sh
+          ./tools/development/apply-patches.sh
+
+  build-ios12-lite:
+    name: Build iOS 12 Reynard Lite (.deb)
+    needs: validate-patches
+    if: github.event_name != 'pull_request'
+    runs-on: macos-26
+    env:
+      SCCACHE_GHA_ENABLED: "true"
+      SCCACHE_GHA_VERSION: reynardlite-v1
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Set up latest Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: '26.6'
+
+      - name: Resolve idevice submodule revision
+        id: idevice_rev
+        run: echo "sha=$(git ls-tree HEAD support/idevice | awk '{print $3}')" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Gecko dist cache
+        id: gecko_dist_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/gecko-dist-cache
+          key: gecko-dist-reynardlite-ios12-v1-${{ hashFiles('engine/release.txt', 'patches/**', 'tools/development/build-gecko.sh') }}
+
+      - name: Restore idevice static library cache
+        id: idevice_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: browser/Reynard/JIT/RPPairing/libidevice_ffi.a
+          key: idevice-ffi-ios12-v1-${{ hashFiles('tools/development/build-idevice.sh') }}-${{ steps.idevice_rev.outputs.sha }}
+
+      - name: Install Gecko build dependencies
+        if: steps.gecko_dist_cache.outputs.cache-hit != 'true'
+        run: |
+          brew install python@3.12 lld cbindgen llvm
+          echo "$(brew --prefix python@3.12)/libexec/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+
+      - name: Initialize & patch Gecko source
+        if: steps.gecko_dist_cache.outputs.cache-hit != 'true'
+        env:
+          CI: "true"
+        run: |
+          ./tools/development/update-gecko.sh
+          ./tools/development/apply-patches.sh
+
+      - name: Install Rust toolchain
+        if: steps.gecko_dist_cache.outputs.cache-hit != 'true' || steps.idevice_cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Hash Rust toolchain for cache
+        if: steps.gecko_dist_cache.outputs.cache-hit != 'true' || steps.idevice_cache.outputs.cache-hit != 'true'
+        id: rust_toolchain
+        run: echo "hash=$(rustc -Vv | shasum -a 256 | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Gecko dependency cache
+        if: steps.gecko_dist_cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.mozbuild
+          key: buildcache-gecko-deps-lite-${{ steps.rust_toolchain.outputs.hash }}-${{ hashFiles('engine/release.txt') }}
+          restore-keys: |
+            buildcache-gecko-deps-lite-${{ steps.rust_toolchain.outputs.hash }}-
+
+      - name: Set up sccache
+        if: steps.gecko_dist_cache.outputs.cache-hit != 'true'
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Build stripped Gecko (XUL -Os, thin LTO, no WebRTC/a11y/webspeech/jxl)
+        if: steps.gecko_dist_cache.outputs.cache-hit != 'true'
+        env:
+          CC: clang
+          CXX: clang++
+          LD: ld64.lld
+          MOZ_NOSPAM: "1"
+        run: ./tools/development/build-gecko.sh --disable-jemalloc --use-sccache --auto-clobber
+
+      - name: Stage Gecko dist cache
+        if: steps.gecko_dist_cache.outputs.cache-hit != 'true'
+        run: |
+          python3 - <<'PY'
+          import os, shutil
+
+          cache_root = os.path.join(os.environ["RUNNER_TEMP"], "gecko-dist-cache")
+          shutil.rmtree(cache_root, ignore_errors=True)
+
+          def copy_deref(src_root, dst_root, exclude_prefixes=()):
+              visited = set()
+              for cur, dirs, files in os.walk(src_root, followlinks=True):
+                  st = os.stat(cur)
+                  key = (st.st_dev, st.st_ino)
+                  if key in visited:
+                      dirs[:] = []
+                      continue
+                  visited.add(key)
+
+                  rel = os.path.relpath(cur, src_root)
+                  out_dir = dst_root if rel == "." else os.path.join(dst_root, rel)
+                  os.makedirs(out_dir, exist_ok=True)
+
+                  for d in list(dirs):
+                      rel_d = d if rel == "." else os.path.join(rel, d)
+                      if any(rel_d == p or rel_d.startswith(p + "/") for p in exclude_prefixes):
+                          dirs.remove(d)
+
+                  for name in files:
+                      s = os.path.join(cur, name)
+                      d = os.path.join(out_dir, name)
+                      if os.path.islink(s) and not os.path.exists(s):
+                          continue
+                      if os.path.isdir(s):
+                          copy_deref(s, d)
+                      else:
+                          shutil.copy2(s, d)
+
+          copy_deref("engine/firefox/obj-aarch64-apple-ios/dist/bin", os.path.join(cache_root, "dist", "bin"))
+          copy_deref(
+              "engine/firefox/obj-aarch64-apple-ios/dist/include",
+              os.path.join(cache_root, "dist", "include"),
+              exclude_prefixes=("testing", "gtest"),
+          )
+          copy_deref("engine/firefox/toolkit/mozapps/extensions/default-theme", os.path.join(cache_root, "default-theme"))
+          PY
+
+      - name: Save Gecko dist cache
+        if: steps.gecko_dist_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/gecko-dist-cache
+          key: ${{ steps.gecko_dist_cache.outputs.cache-primary-key }}
+
+      - name: Link cached Gecko dist & default-theme
+        if: steps.gecko_dist_cache.outputs.cache-hit == 'true'
+        run: |
+          mkdir -p engine/firefox/obj-aarch64-apple-ios engine/firefox/toolkit/mozapps/extensions
+          ln -sfn "${{ runner.temp }}/gecko-dist-cache/dist" engine/firefox/obj-aarch64-apple-ios/dist
+          ln -sfn "${{ runner.temp }}/gecko-dist-cache/default-theme" engine/firefox/toolkit/mozapps/extensions/default-theme
+          test -f engine/firefox/obj-aarch64-apple-ios/dist/bin/XUL
+          test -d engine/firefox/obj-aarch64-apple-ios/dist/include/GeckoView
+
+      - name: Initialize idevice submodule
+        if: steps.idevice_cache.outputs.cache-hit != 'true'
+        run: |
+          git submodule sync --recursive
+          git submodule update --init --recursive support/idevice
+
+      - name: Build idevice support library
+        if: steps.idevice_cache.outputs.cache-hit != 'true'
+        run: ./tools/development/build-idevice.sh
+
+      - name: Save idevice static library cache
+        if: steps.idevice_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: browser/Reynard/JIT/RPPairing/libidevice_ffi.a
+          key: ${{ steps.idevice_cache.outputs.cache-primary-key }}
+
+      - name: Restore audio-only FFmpeg fallback library cache
+        id: ffmpeg_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: support/ffmpeg/libavcodec.63.dylib
+          key: ffmpeg-audio-ios12-v1-${{ hashFiles('tools/development/build-ffmpeg.sh') }}
+
+      - name: Build audio-only FFmpeg fallback library
+        if: steps.ffmpeg_cache.outputs.cache-hit != 'true'
+        run: ./tools/development/build-ffmpeg.sh
+
+      - name: Save audio-only FFmpeg fallback library cache
+        if: steps.ffmpeg_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: support/ffmpeg/libavcodec.63.dylib
+          key: ${{ steps.ffmpeg_cache.outputs.cache-primary-key }}
+
+      - name: Install packaging dependencies
+        run: brew install ldid dpkg
+
+      - name: Generate legacy iOS 12 symbol vectors
+        run: python3 tools/development/generate-legacy-symbols.py
+
+      - name: Build Reynard Lite app
+        run: ./tools/release/build-app.sh --no-signing
+
+      - name: Resolve package version
+        id: pkgver
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
+          elif [ -n "${{ inputs.version }}" ]; then
+            VER="${{ inputs.version }}"
+          else
+            VER="$(sed -n 's/^CURRENT_VERSION = //p' browser/Configuration/Reynard.xcconfig | head -n 1 | tr -d '[:space:]')"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Create & verify iOS 12 Reynard Lite .deb
+        run: |
+          set -euo pipefail
+          VER="${{ steps.pkgver.outputs.version }}"
+          DEB="dist/Reynard-Lite-${VER}-iOS12.deb"
+          ./tools/release/create-deb.sh --keep-swift-concurrency --version "$VER" --output "$DEB"
+
+          MEMBERS="$(ar t "$DEB")"
+          echo "$MEMBERS"
+          if echo "$MEMBERS" | grep -q '\.zst$'; then
+            echo "ERROR: .zst archive member is unsupported by iOS 12 dpkg" >&2
+            exit 1
+          fi
+
+          INFO="$(dpkg-deb -I "$DEB")"
+          echo "$INFO"
+          echo "$INFO" | grep -q "Package: com.trungduc22.reynardlite"
+          echo "$INFO" | grep -q "Version: ${VER}"
+          echo "$INFO" | grep -q "Architecture: iphoneos-arm"
+
+          STAGE="$(mktemp -d)"
+          dpkg-deb -R "$DEB" "$STAGE"
+          python3 - "$STAGE" <<'PY'
+          import os, struct, sys
+          stage = sys.argv[1]
+          for rel in [
+              "Applications/Reynard.app/Reynard",
+              "Applications/Reynard.app/jb_ptrace_jit",
+              "Applications/Reynard.app/PlugIns/Reynard Helper.appex/Reynard Helper",
+              "usr/libexec/reynard_ptrace_jit",
+          ]:
+              with open(os.path.join(stage, rel), "rb") as f:
+                  d = f.read()
+              magic, _, _, _, ncmds, _, _, _ = struct.unpack("<8I", d[:32])
+              assert magic == 0xFEEDFACF, f"{rel} not arm64 Mach-O"
+              off = 32
+              minos = ""
+              concs = []
+              for _ in range(ncmds):
+                  c, cs = struct.unpack("<2I", d[off:off+8])
+                  if c in (0xC, 0x18, 0x80000018):
+                      no = struct.unpack("<I", d[off+8:off+12])[0]
+                      nm = d[off+no:off+cs].split(b"\x00", 1)[0].decode("utf-8", "replace")
+                      if "Concurrency" in nm:
+                          concs.append((hex(c), nm))
+                  elif c == 0x32:
+                      _, m, _, _ = struct.unpack("<4I", d[off+8:off+24])
+                      minos = f"{m>>16}.{(m>>8)&0xff}.{m&0xff}"
+                  elif c == 0x24:
+                      m, _ = struct.unpack("<2I", d[off+8:off+16])
+                      minos = f"{m>>16}.{(m>>8)&0xff}.{m&0xff}"
+                  off += cs
+              print(f"BIN_CHECK {rel}: minos={minos} conc={concs}")
+              assert minos == "12.0.0", f"{rel} minos={minos}"
+              if rel.endswith("/Reynard"):
+                  assert ("0xc", "@rpath/libswift_Concurrency.dylib") in concs
+          PY
+          rm -rf "$STAGE"
+
+          ls -lh dist/Reynard.xcarchive/Products/Applications/Reynard.app/Frameworks/XUL
+          ls -lh dist/Reynard.xcarchive/Products/Applications/Reynard.app/Frameworks/libavcodec.63.dylib
+          (cd dist && sha256sum "Reynard-Lite-${VER}-iOS12.deb" > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+      - name: Upload Reynard Lite .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: reynard-lite-${{ steps.pkgver.outputs.version }}
+          path: |
+            dist/Reynard-Lite-${{ steps.pkgver.outputs.version }}-iOS12.deb
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          VER="${{ steps.pkgver.outputs.version }}"
+          TAG="${{ github.ref_name }}"
+          DEB="dist/Reynard-Lite-${VER}-iOS12.deb"
+          NOTES_FILE="$(mktemp)"
+          cat > "$NOTES_FILE" <<EOF
+          ## Reynard Lite ${VER} (iOS 12 · Independent Source Build)
+
+          Bản fork độc lập tự biên dịch từ mã nguồn Gecko 161 trên nền iOS 12 của \`MCPEngu/reynard-browser-ios12\`, tích hợp các bản vá lõi mới từ \`minh-ton/reynard-browser\` và \`q621312/reynard-browser-optimized\`.
+
+          ### Tối ưu từ mã nguồn C++ / Swift
+          - **Biên dịch \`XUL\` rút gọn (\`-Os\`, ThinLTO):** \`--disable-webrtc\`, \`--disable-accessibility\`, \`--disable-webspeech\`, \`--disable-jxl\`, \`--disable-parental-controls\`.
+          - **Vá JIT tốc độ (\`50af252\`):** bỏ \`vm_protect\` / double icache flush dư thừa khi SpiderMonkey JIT ghi code.
+          - **Audio Mixing (\`AVAudioSessionCategoryOptionMixWithOthers\`):** phát âm thanh web trên Reynard không ngắt nhạc BackThread đang phát.
+          - **Sửa lỗi UX từ upstream:** fix bàn phím thứ 3 trên iOS < 15, fix fullscreen video trắng, fix \`navigator.platform\` / worker Desktop mode.
+          - **Tối ưu 1 GB RAM:** Single-Active-Tab mode (\`keepingAtMost: 0\`), gõ phím 60 Hz cho Gemini/ChatGPT, FFmpeg audio-only fallback, gỡ ~20 MB rác \`GeckoView.framework\`, \`OpenIn.appex\` và 113 ngôn ngữ thừa.
+
+          ### SHA-256
+          \`\`\`
+          $(cat dist/SHA256SUMS.txt)
+          \`\`\`
+          EOF
+
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$DEB" dist/SHA256SUMS.txt --clobber -R "${{ github.repository }}"
+            gh release edit "$TAG" --latest --prerelease=false --title "Reynard Lite ${VER} (iOS 12)" --notes-file "$NOTES_FILE" -R "${{ github.repository }}"
+          else
+            gh release create "$TAG" "$DEB" dist/SHA256SUMS.txt --latest --title "Reynard Lite ${VER} (iOS 12)" --notes-file "$NOTES_FILE" -R "${{ github.repository }}"
+          fi

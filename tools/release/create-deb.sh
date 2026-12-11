@@ -122,9 +122,16 @@ else
 	if [ -f "$DEST_APP/PlugIns/Reynard Helper.appex/Info.plist" ]; then
 		plutil -replace CFBundleIdentifier -string "com.mcpengu1.Reynard.Helper" "$DEST_APP/PlugIns/Reynard Helper.appex/Info.plist"
 	fi
-	if [ -f "$DEST_APP/PlugIns/OpenIn.appex/Info.plist" ]; then
-		plutil -replace CFBundleIdentifier -string "com.mcpengu1.Reynard.OpenIn" "$DEST_APP/PlugIns/OpenIn.appex/Info.plist"
+	if [ -d "$DEST_APP/PlugIns/OpenIn.appex" ]; then
+		rm -rf "$DEST_APP/PlugIns/OpenIn.appex"
 	fi
+	for lproj_dir in "$DEST_APP"/*.lproj; do
+		[ -d "$lproj_dir" ] || continue
+		case "$(basename "$lproj_dir")" in
+			Base.lproj|en.lproj|en-US.lproj|vi.lproj) ;;
+			*) rm -rf "$lproj_dir" ;;
+		esac
+	done
 
 	CLANG_PATH="$(xcrun --sdk iphoneos --find clang)"
 	SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
@@ -148,8 +155,7 @@ else
 	python3 - \
 		"$DEST_APP/Reynard" \
 		"$DEST_APP/Frameworks/GeckoView.framework/GeckoView" \
-		"$DEST_APP/PlugIns/Reynard Helper.appex/Reynard Helper" \
-		"$DEST_APP/PlugIns/OpenIn.appex/OpenIn" <<'PY'
+		"$DEST_APP/PlugIns/Reynard Helper.appex/Reynard Helper" <<'PY'
 import os, struct, sys
 
 LC_LOAD_DYLIB = 0x0000000C
@@ -188,13 +194,6 @@ PY
 			/usr/bin/codesign --force --sign - "$DEST_APP/Frameworks/GeckoView.framework"
 		else
 			ldid -Cadhoc -Hsha256 -S "$DEST_APP/Frameworks/GeckoView.framework/GeckoView"
-		fi
-	fi
-	if [ -d "$DEST_APP/PlugIns/OpenIn.appex" ]; then
-		if command -v codesign >/dev/null 2>&1; then
-			/usr/bin/codesign --force --sign - "$DEST_APP/PlugIns/OpenIn.appex"
-		else
-			ldid -Cadhoc -Hsha256 -S "$DEST_APP/PlugIns/OpenIn.appex/OpenIn"
 		fi
 	fi
 
@@ -250,17 +249,19 @@ fi
 find "$STAGE_DIR/Applications" \( -name '.DS_Store' -o -name '._*' \) -delete
 
 cat > "$STAGE_DIR/DEBIAN/control" <<EOF
-Package: com.mcpengu1.reynard
-Name: Reynard Browser
+Package: com.trungduc22.reynardlite
+Name: Reynard Lite
 Version: $VERSION
 Architecture: iphoneos-arm
 Depends: firmware (>= 12.0)
+Conflicts: com.mcpengu1.reynard, com.trungduc22.reynard.ultralite, moe.bemly.reynard
+Replaces: com.mcpengu1.reynard, com.trungduc22.reynard.ultralite, moe.bemly.reynard
 Section: Networking
 Priority: optional
-Maintainer: Reynard iOS 12 Port
-Author: MCPEngu1
-Homepage: https://github.com/MCPEngu/reynard-browser-ios12
-Description: Gecko-based web browser for iOS using Firefox's Gecko engine (Credit to Minh Ton for original his work).
+Maintainer: trungduc22 (Reynard Lite iOS 12)
+Author: MCPEngu1 / Minh Ton / trungduc22
+Homepage: https://github.com/trungduc22/ReynardLite-iOS12
+Description: Independent source-compiled Reynard (Gecko 161) fork for iOS 12 1 GB RAM (--disable-webrtc/a11y/webspeech, JIT vm_protect speedup, Audio Mixing, Single-Active-Tab & 60Hz typing).
 EOF
 chmod 0644 "$STAGE_DIR/DEBIAN/control"
 
@@ -273,8 +274,6 @@ if [ -d /Applications/Reynard.app ]; then
 	[ -f /Applications/Reynard.app/Reynard ] && chmod 0755 /Applications/Reynard.app/Reynard
 	[ -f "/Applications/Reynard.app/PlugIns/Reynard Helper.appex/Reynard Helper" ] && \
 		chmod 0755 "/Applications/Reynard.app/PlugIns/Reynard Helper.appex/Reynard Helper"
-	[ -f "/Applications/Reynard.app/PlugIns/OpenIn.appex/OpenIn" ] && \
-		chmod 0755 "/Applications/Reynard.app/PlugIns/OpenIn.appex/OpenIn"
 fi
 
 if [ -f /usr/libexec/reynard_ptrace_jit ]; then
@@ -312,9 +311,9 @@ mkdir -p "$(dirname -- "$OUTPUT_PATH")"
 rm -f "$OUTPUT_PATH"
 
 if dpkg-deb --help 2>&1 | grep -q -- '--root-owner-group'; then
-	dpkg-deb --root-owner-group -Zgzip -b "$STAGE_DIR" "$OUTPUT_PATH"
+	dpkg-deb --root-owner-group -Zxz -b "$STAGE_DIR" "$OUTPUT_PATH"
 else
-	dpkg-deb -Zgzip -b "$STAGE_DIR" "$OUTPUT_PATH"
+	dpkg-deb -Zxz -b "$STAGE_DIR" "$OUTPUT_PATH"
 fi
 
 ls -lh "$OUTPUT_PATH"

@@ -3,7 +3,7 @@ new file mode 100644
 index 000000000000..cfd1e4a21dc9
 --- /dev/null
 +++ b/media/libcubeb/src/cubeb_audiounit_ios.mm
-@@ -0,0 +1,585 @@
+@@ -0,0 +1,587 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -397,7 +397,9 @@ index 000000000000..cfd1e4a21dc9
 +    AVAudioSession* session = [AVAudioSession sharedInstance];
 +    NSString* category = AVAudioSessionCategoryPlayback;
 +    NSString* mode = AVAudioSessionModeMoviePlayback;
-+    AVAudioSessionCategoryOptions options = 0;
++    // Keep audio from other apps (e.g. BackThread) playing while Gecko plays web media.
++    AVAudioSessionCategoryOptions options =
++        AVAudioSessionCategoryOptionMixWithOthers;
 +
 +    if (aRecording) {
 +      category = AVAudioSessionCategoryPlayAndRecord;
